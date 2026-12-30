@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-electron/
+release/
+*.log
+*.bak
+*.tmp*
+*.part
+.DS_Store
+Thumbs.db
+webdav-account.json
+webdav-sync-state.json
+library-index.json
+remote-catalog-cache.json
+covers/
+.env
+.env.*

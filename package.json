@@ -1,0 +1,40 @@
+{
+  "name": "librera-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Windows desktop ebook manager & reader with Librera library management, FileJump-hardened WebDAV sync compatible with Librera Reader Android, flat JSON/YAML sidecars, and Koodo backup bridge.",
+  "author": "t3hkitty",
+  "license": "GPL-3.0-or-later",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build:renderer": "vite build",
+    "build": "npm run generate:icons && npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev": "vite",
+    "dist:win:zip": "npm run build && electron-builder --win zip --x64 --config.win.signAndEditExecutable=false",
+    "dist:win": "npm run build && electron-builder --win nsis portable zip --x64"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "pdfjs-dist": "^5.4.624",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  }
+}
