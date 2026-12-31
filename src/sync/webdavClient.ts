@@ -35,6 +35,8 @@ export class WebDavError extends Error {
 
 export interface WebDavClientOptions {
   baseUrl: string;
+  davBaseUrl?: string;
+  remoteFolder?: string;
   username?: string;
   password?: string;
   allowInsecureTls?: boolean;
@@ -310,7 +312,10 @@ interface RawHttpResult {
 
 export class WebDavClient {
   readonly rootUrl: URL;
+  readonly davBaseUrl: URL;
+  readonly remoteFolder: string;
   readonly rootPathDecoded: string;
+  private rootEnsured = false;
   private readonly username: string;
   private readonly password: string;
   private readonly authHeader: string | null;
@@ -337,6 +342,15 @@ export class WebDavClient {
 
   constructor(options: WebDavClientOptions | WebDavAccountConfig) {
     this.rootUrl = normalizeWebDavUrl(options.baseUrl);
+    this.davBaseUrl =
+      'davBaseUrl' in options && options.davBaseUrl
+        ? normalizeWebDavUrl(options.davBaseUrl)
+        : new URL(this.rootUrl.toString());
+    const rawRemote =
+      'remoteFolder' in options && typeof options.remoteFolder === 'string'
+        ? options.remoteFolder
+        : '';
+    this.remoteFolder = safeRelPath(rawRemote) ?? '';
     this.rootPathDecoded = safeDecodeURIComponent(this.rootUrl.pathname);
     this.username = options.username ?? '';
     this.password = options.password ?? '';
@@ -356,16 +370,19 @@ export class WebDavClient {
   }
 
   static fromAccount(account: WebDavAccountConfig, subFolder?: string): WebDavClient {
-    const base = normalizeWebDavUrl(account.baseUrl);
+    const davBase = normalizeWebDavUrl(account.baseUrl);
+    const root = new URL(davBase.toString());
     const folder = (subFolder ?? account.remoteFolder ?? '').trim().replace(/^\/+|\/+$/g, '');
     if (folder) {
       const encoded = encodeRelPath(folder);
       if (encoded) {
-        base.pathname = base.pathname.replace(/\/+$/, '') + '/' + encoded + '/';
+        root.pathname = root.pathname.replace(/\/+$/, '') + '/' + encoded + '/';
       }
     }
     return new WebDavClient({
-      baseUrl: base.toString(),
+      baseUrl: root.toString(),
+      davBaseUrl: davBase.toString(),
+      remoteFolder: folder,
       username: account.username,
       password: account.password,
       allowInsecureTls: account.allowInsecureTls,
@@ -677,6 +694,140 @@ export class WebDavClient {
     return entries.filter((e) => e.path.toLowerCase() !== self.toLowerCase());
   }
 
+  private async statAbsoluteFolder(target: URL, signal?: AbortSignal): Promise<boolean> {
+    const res = await this.requestWithRetry(
+      'PROPFIND',
+      target,
+      {
+        Depth: '0',
+        'Content-Type': 'application/xml; charset=utf-8',
+      },
+      PROPFIND_XML,
+      { signal, acceptedStatuses: [200, 207, 404], allow409AsRetry: false }
+    );
+    return res.status === 200 || res.status === 207;
+  }
+
+  private async mkcolAbsoluteFolder(
+    targetWithSlash: URL,
+    labelForError: string,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const res = await this.requestWithRetry(
+      'MKCOL',
+      targetWithSlash,
+      {},
+      undefined,
+      { signal, acceptedStatuses: [200, 201, 204, 301, 405, 409], allow409AsRetry: false }
+    );
+    if (res.status === 200 || res.status === 201 || res.status === 204 || res.status === 301) {
+      return true;
+    }
+    if (res.status === 405) {
+      return false;
+    }
+    if (res.status === 409) {
+      this.capabilities.mkcolReturned409 = true;
+      // On WebDAV servers, 409 on MKCOL means either the parent collection does not exist OR
+      // the server returned a spurious conflict when the collection already exists. Check with PROPFIND.
+      if (await this.statAbsoluteFolder(targetWithSlash, signal).catch(() => false)) {
+        return false;
+      }
+      // Fallback for servers (e.g. nginx/FileJump) that reject trailing slash on MKCOL.
+      if (targetWithSlash.pathname.length > 1 && targetWithSlash.pathname.endsWith('/')) {
+        const noSlash = new URL(targetWithSlash.toString());
+        noSlash.pathname = noSlash.pathname.replace(/\/+$/, '') || '/';
+        const retryRes = await this.requestWithRetry(
+          'MKCOL',
+          noSlash,
+          {},
+          undefined,
+          { signal, acceptedStatuses: [200, 201, 204, 301, 405, 409], allow409AsRetry: false }
+        );
+        if (
+          retryRes.status === 200 ||
+          retryRes.status === 201 ||
+          retryRes.status === 204 ||
+          retryRes.status === 301
+        ) {
+          return true;
+        }
+        if (retryRes.status === 405) {
+          return false;
+        }
+        if (retryRes.status === 409) {
+          if (await this.statAbsoluteFolder(targetWithSlash, signal).catch(() => false)) {
+            return false;
+          }
+        }
+      }
+      throw new WebDavError(`409 Conflict creating folder "${labelForError}"`, {
+        code: 409,
+        method: 'MKCOL',
+        path: labelForError,
+        retryable: true,
+      });
+    }
+    return false;
+  }
+
+  /**
+   * Ensures `this.rootUrl` (including any missing `remoteFolder` or nested parent collections) exists.
+   */
+  async ensureRootFolder(signal?: AbortSignal): Promise<{ created: string[]; existed: boolean }> {
+    if (this.rootEnsured) {
+      return { created: [], existed: true };
+    }
+
+    const rootExists = await this.statAbsoluteFolder(this.rootUrl, signal);
+    if (rootExists) {
+      this.rootEnsured = true;
+      return { created: [], existed: true };
+    }
+
+    const anchor = new URL(this.davBaseUrl.toString());
+    const missingSegments: string[] = this.remoteFolder
+      ? this.remoteFolder.split('/').filter(Boolean)
+      : [];
+
+    while (true) {
+      const anchorExists = await this.statAbsoluteFolder(anchor, signal);
+      if (anchorExists) break;
+
+      const parts = anchor.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+      if (parts.length <= 1) {
+        throw new WebDavError(
+          `404 Not Found (PROPFIND ${this.rootUrl.pathname}) — base URL "${this.davBaseUrl.pathname}" also returned 404. Verify your WebDAV Server URL.`,
+          {
+            code: 404,
+            method: 'PROPFIND',
+            path: this.rootUrl.pathname,
+            retryable: false,
+          }
+        );
+      }
+
+      const lastEnc = parts.pop()!;
+      missingSegments.unshift(safeDecodeURIComponent(lastEnc));
+      anchor.pathname = `/${parts.join('/')}/`;
+    }
+
+    const created: string[] = [];
+    let accumPath = anchor.pathname.replace(/\/+$/, '');
+    let accumLabel = '';
+    for (const seg of missingSegments) {
+      accumPath = `${accumPath}/${encodeURIComponent(seg)}`;
+      accumLabel = accumLabel ? `${accumLabel}/${seg}` : seg;
+      const stepUrl = new URL(anchor.toString());
+      stepUrl.pathname = `${accumPath}/`;
+      const didCreate = await this.mkcolAbsoluteFolder(stepUrl, accumLabel, signal);
+      if (didCreate) created.push(accumLabel);
+    }
+
+    this.rootEnsured = true;
+    return { created, existed: false };
+  }
+
   async mkdir(relDir: string, signal?: AbortSignal): Promise<void> {
     const safe = safeRelPath(relDir);
     if (safe === null) throw new WebDavError(`Unsafe directory path: ${relDir}`, { retryable: false });
@@ -687,30 +838,7 @@ export class WebDavClient {
 
     const task = (async () => {
       const target = this.buildUrl(safe, true);
-      const res = await this.requestWithRetry(
-        'MKCOL',
-        target,
-        {},
-        undefined,
-        { signal, acceptedStatuses: [200, 201, 204, 301, 405, 409], allow409AsRetry: false }
-      );
-      if (res.status === 409) {
-        this.capabilities.mkcolReturned409 = true;
-        // On WebDAV servers, 409 on MKCOL means either the parent collection does not exist OR
-        // the server returned a spurious conflict when the collection already exists. Check with statFolder.
-        try {
-          const check = await this.statFolder(safe, signal);
-          if (check && check.isFolder) return;
-        } catch {
-          // Parent truly missing — caller ensureCollectionPath handles creating parents first.
-        }
-        throw new WebDavError(`409 Conflict creating folder "${safe}"`, {
-          code: 409,
-          method: 'MKCOL',
-          path: safe,
-          retryable: true,
-        });
-      }
+      await this.mkcolAbsoluteFolder(target, safe, signal);
     })();
 
     this.inflightMkcol.set(safe, task);
@@ -729,6 +857,10 @@ export class WebDavClient {
     if (safe === null) throw new WebDavError(`Unsafe directory path: ${relDir}`, { retryable: false });
     if (!safe) return;
 
+    if (!this.rootEnsured && this.remoteFolder.length > 0) {
+      await this.ensureRootFolder(signal);
+    }
+
     const parts = safe.split('/');
     let accum = '';
     for (const part of parts) {
@@ -739,6 +871,12 @@ export class WebDavClient {
         knownFolders?.add(accum);
       } catch (err) {
         if (err instanceof WebDavError && err.code === 409) {
+          if (!this.rootEnsured) {
+            await this.ensureRootFolder(signal);
+            await this.mkdir(accum, signal);
+            knownFolders?.add(accum);
+            continue;
+          }
           // Re-verify if a concurrent device/request just created it.
           await sleep(200 + Math.floor(Math.random() * 150), signal);
           try {
@@ -824,12 +962,14 @@ export class WebDavClient {
 
         // FileJump/WebDAV 409 Conflict: missing parent collection or transient lock race.
         if (err.code === 409 && this.retryOn409 && attempt < this.maxRetries) {
-          if (parent) {
-            try {
+          try {
+            if (parent) {
               await this.ensureCollectionPath(parent, undefined, opts.signal);
-            } catch {
-              // Still retry after backoff below.
+            } else {
+              await this.ensureRootFolder(opts.signal);
             }
+          } catch {
+            // Still retry after backoff below.
           }
           await sleep(this.computeBackoffMs(attempt), opts.signal);
           continue;
@@ -883,12 +1023,14 @@ export class WebDavClient {
         }
 
         if (err.code === 409 && this.retryOn409 && attempt < this.maxRetries) {
-          if (parent) {
-            try {
+          try {
+            if (parent) {
               await this.ensureCollectionPath(parent, undefined, opts.signal);
-            } catch {
-              // Retry after backoff anyway.
+            } else {
+              await this.ensureRootFolder(opts.signal);
             }
+          } catch {
+            // Retry after backoff anyway.
           }
           await sleep(this.computeBackoffMs(attempt), opts.signal);
           continue;
@@ -1349,13 +1491,26 @@ export class WebDavClient {
     if (s1) {
       // Step 2: Auth & Root PROPFIND (Depth 0)
       const s2 = await runStep(2, 'Auth & Root PROPFIND (Depth 0)', async () => {
-        const entry = await this.statFolder('', signal);
-        return {
-          detail: entry
-            ? `Authenticated OK (isFolder=${entry.isFolder}, etag=${entry.etag ?? 'none'})`
-            : 'PROPFIND returned empty entry list',
-          status: entry ? 'pass' : 'warn',
-        };
+        try {
+          const entry = await this.statFolder('', signal);
+          this.rootEnsured = true;
+          return {
+            detail: entry
+              ? `Authenticated OK (isFolder=${entry.isFolder}, etag=${entry.etag ?? 'none'})`
+              : 'PROPFIND returned empty entry list',
+            status: entry ? 'pass' : 'warn',
+          };
+        } catch (err) {
+          if (err instanceof WebDavError && err.code === 404) {
+            const ensured = await this.ensureRootFolder(signal);
+            const entry = await this.statFolder('', signal);
+            return {
+              detail: `Authenticated at ${this.davBaseUrl.pathname}; auto-created missing remote folder "${ensured.created.join(' -> ') || this.remoteFolder || this.rootUrl.pathname}" (isFolder=${entry?.isFolder ?? true}, etag=${entry?.etag ?? 'none'})`,
+              status: 'warn',
+            };
+          }
+          throw err;
+        }
       });
 
       if (s2) {

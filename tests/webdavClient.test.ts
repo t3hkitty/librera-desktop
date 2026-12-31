@@ -121,4 +121,102 @@ describe('WebDavClient (FileJump-hardened)', () => {
     expect(diag.capabilities.supportsRangeGet).toBe(true);
     expect(diag.capabilities.supportsConditionalPut).toBe(false);
   });
+
+  it('auto-creates missing remoteFolder parent chain before creating profile folders', async () => {
+    const baseUrl = await fixture.start({ supportRange: true });
+    const client = WebDavClient.fromAccount({
+      baseUrl,
+      remoteFolder: 'kittlib/Librera',
+      username: 'u',
+      password: 'p',
+      allowInsecureTls: false,
+      timeoutMs: 10000,
+      idleTimeoutMs: 10000,
+      maxRetries: 3,
+      chunkSizeBytes: 64 * 1024,
+      requestDelayMs: 0,
+      retryOn409: true,
+      conditionalPutFallback: true,
+    });
+
+    await client.ensureCollectionPath('profile.Librera/device.Win11');
+    expect(fixture.folders.has('kittlib')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera/profile.Librera')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera/profile.Librera/device.Win11')).toBe(true);
+  });
+
+  it('auto-creates missing remoteFolder during runDiagnostics and warns in Step 2', async () => {
+    const baseUrl = await fixture.start({ supportRange: true });
+    const client = WebDavClient.fromAccount({
+      baseUrl,
+      remoteFolder: 'kittlib/Librera',
+      username: 'u',
+      password: 'p',
+      allowInsecureTls: false,
+      timeoutMs: 10000,
+      idleTimeoutMs: 10000,
+      maxRetries: 3,
+      chunkSizeBytes: 64 * 1024,
+      requestDelayMs: 0,
+      retryOn409: true,
+      conditionalPutFallback: true,
+    });
+
+    const diag = await client.runDiagnostics();
+    expect(diag.ok).toBe(true);
+    expect(diag.steps).toHaveLength(6);
+    expect(diag.steps[1].status).toBe('warn');
+    expect(diag.steps[1].detail).toContain('kittlib -> kittlib/Librera');
+    expect(fixture.folders.has('kittlib/Librera')).toBe(true);
+  });
+
+  it('walks up nested missing folders embedded directly in baseUrl', async () => {
+    const baseUrl = await fixture.start({ supportRange: true });
+    const client = WebDavClient.fromAccount({
+      baseUrl: `${baseUrl}kittlib/Librera/`,
+      remoteFolder: '',
+      username: 'u',
+      password: 'p',
+      allowInsecureTls: false,
+      timeoutMs: 10000,
+      idleTimeoutMs: 10000,
+      maxRetries: 3,
+      chunkSizeBytes: 64 * 1024,
+      requestDelayMs: 0,
+      retryOn409: true,
+      conditionalPutFallback: true,
+    });
+
+    await client.ensureCollectionPath('profile.Librera');
+    expect(fixture.folders.has('kittlib')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera/profile.Librera')).toBe(true);
+  });
+
+  it('fails diagnostics Step 2 cleanly when the server WebDAV root itself returns 404', async () => {
+    const baseUrl = await fixture.start({ supportRange: true });
+    // Mirror nginx/FileJump: OPTIONS returns 200 while PROPFIND returns 404 even at /dav/.
+    fixture.folders.delete('');
+    const client = WebDavClient.fromAccount({
+      baseUrl: `${baseUrl}kittlib/Librera/`,
+      remoteFolder: '',
+      username: 'u',
+      password: 'p',
+      allowInsecureTls: false,
+      timeoutMs: 10000,
+      idleTimeoutMs: 10000,
+      maxRetries: 1,
+      chunkSizeBytes: 64 * 1024,
+      requestDelayMs: 0,
+      retryOn409: true,
+      conditionalPutFallback: true,
+    });
+
+    const diag = await client.runDiagnostics();
+    expect(diag.ok).toBe(false);
+    expect(diag.steps[0].status).toBe('pass');
+    expect(diag.steps[1].status).toBe('fail');
+    expect(diag.steps[1].detail).toContain('404 Not Found');
+  });
 });

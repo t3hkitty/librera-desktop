@@ -414,7 +414,11 @@ export class WebDavSyncEngine {
       opts.store.ensureDirs();
       emit(opts.onEvent, 'info', 'sync', `Starting ${mode} sync for profile "${opts.store.profileName}"...`);
 
-      // Ensure remote Librera root + profile.<name>/device.<ID>/ exist (handles 405/409 gracefully)
+      // Ensure remote Librera root (remoteFolder) + profile.<name>/device.<ID>/ exist (handles 404/405/409 gracefully)
+      const rootInit = await client.ensureRootFolder(opts.signal);
+      if (rootInit.created.length > 0) {
+        emit(opts.onEvent, 'info', 'sync', `Created missing remote folder(s): ${rootInit.created.join(' -> ')}`);
+      }
       await client.ensureCollectionPath(deviceRelFolder, knownFolders, opts.signal);
 
       // Build remote & local maps
@@ -779,6 +783,7 @@ export class WebDavSyncEngine {
     }
     const relTarget = `Books/${fileName}`;
     const client = WebDavClient.fromAccount(opts.account);
+    await client.ensureRootFolder(opts.signal);
     await client.ensureCollectionPath('Books', undefined, opts.signal);
     const st = fs.statSync(localDest);
     emit(opts.onEvent, 'info', 'upload', `Uploading "${fileName}" to ${relTarget}...`, {

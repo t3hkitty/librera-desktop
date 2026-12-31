@@ -169,4 +169,21 @@ describe('Librera Android ↔ Windows WebDAV Sync Roundtrip', () => {
     expect(filesInBooks.some((f) => f.includes('conflict'))).toBe(true);
     expect(fs.readFileSync(localBook, 'utf8')).toBe('v2 android edit');
   });
+
+  it('auto-creates missing remoteFolder parent chain during metadata-first sync', async () => {
+    const store = new LibreraProfileStore(syncRoot, 'Librera', 'device.Windows_NEW');
+    store.saveProgress('dune.epub', { p: 0.15, t: Date.now() });
+    const engine = new WebDavSyncEngine();
+
+    expect(fixture.folders.has('kittlib')).toBe(false);
+    expect(fixture.folders.has('kittlib/Librera')).toBe(false);
+
+    const res = await engine.runSync({ account, store, userDataDir: userData, mode: 'metadata-first' });
+    expect(res.ok).toBe(true);
+    expect(res.errorCount).toBe(0);
+    expect(fixture.folders.has('kittlib')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera/profile.Librera')).toBe(true);
+    expect(fixture.folders.has('kittlib/Librera/profile.Librera/device.Windows_NEW')).toBe(true);
+  });
 });
