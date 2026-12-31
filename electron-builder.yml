@@ -1,0 +1,58 @@
+appId: io.github.t3hkitty.libreradesktop
+productName: Librera Desktop
+copyright: Copyright (c) 2026 t3hkitty & FOSS contributors
+asar: true
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/icon.png
+  - build/icon.ico
+  - package.json
+  - LICENSE
+  - THIRD_PARTY_LICENSES.md
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Librera Desktop
+portable:
+  artifactName: ${productName}-${version}-portable-${arch}.${ext}
+fileAssociations:
+  - ext: epub
+    name: EPUB Book
+    role: Viewer
+  - ext: pdf
+    name: PDF Document
+    role: Viewer
+  - ext: mobi
+    name: MOBI Book
+    role: Viewer
+  - ext: azw3
+    name: AZW3 Book
+    role: Viewer
+  - ext: fb2
+    name: FictionBook 2
+    role: Viewer
+  - ext: cbz
+    name: Comic Book Archive
+    role: Viewer
+  - ext: txt
+    name: Text Document
+    role: Viewer
+  - ext: md
+    name: Markdown Document
+    role: Viewer
